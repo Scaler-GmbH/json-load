@@ -1,6 +1,10 @@
 # JSON Load
 
-JSON Load is a simple [Deno](https://deno.land/) based tool for building a JSON based ETL pipeline with inspiration taken from [Vector](https://vector.dev/) and [Fluentbit](https://fluentbit.io) .
+## About this project
+
+JSON Load is a small **JSON ETL pipeline** for [Deno](https://deno.land/). You define **datasets** in configuration; each dataset pulls records through **input** plugins, applies chained **filter** transforms, and sends batches to one or more **output** destinations (files, HTTP, ClickHouse, stdout). The design borrows ideas from general-purpose log pipelines like [Vector](https://vector.dev/) and [Fluent Bit](https://fluentbit.io/), but focuses on **bulk ingestion of many `.json.gz` files**: tracking what was already loaded, watching directories for new files (Linux `inotify`), chunking and pacing work so you stay within file-handle and memory limits, and optionally hashing rows for deduplication.
+
+**Runtime:** Deno (vanilla JavaScript). **State:** Redis is used for queues and ingestion history so restarts and incremental loads behave predictably.
 
 ## Primary use case
 JSON Load was primarily created to bulk load, transform, and ship gzipped JSON documents to a [Clickhouse](https://clickhouse.com/) OLAP database. When using the file input plugin, files already processed will not be processed again while newly arriving files will be queued for processing. JSON Load has a modular plugin system that enables users to rapidly develop inputs, filters (transformations), and outputs. 
@@ -29,7 +33,7 @@ Here is a basic example:
 import { sendToFilters } from "../../filter.js";
 export async function start(dataset) {
  // Receive records for a particular dataset
- const myStaticRecords = [{foo:"bar},{bar:"foo"}]
+ const myStaticRecords = [{ foo: "bar" }, { bar: "foo" }]
  // Move them along to filters/transformation
  await sendToFilters(dataset, myStaticRecords);
 }
@@ -37,23 +41,24 @@ export async function start(dataset) {
 
 
 ## Filters
-Filters are simple javasript functions that can manipulate each row/record of JSON data that was ingested. 
+Filters are simple JavaScript functions that can manipulate each row or record of JSON data that was ingested. 
 
 Filters can be chained together and will be called in the order that they are defined in the config file. 
 
 |Filter | Description | Configuration | 
 |-------|-------------|---------------|
-|select |Select only specific JSON fields to send to the output plugin.| Useage:`select: ['key', 'key.subkey', 'key.subkey.subsubkey']` |
-|drop | Drop specific JSON fields before sending to the output plugin.| Useage:`drop: ['key', 'key.subkey', 'key.subkey.subsubkey']`|
-|replacevalue| Given a key, lookup the value and replace it with the new value.| Useage:`replacevalue: [{key: {"lookup": "newvalue", "lookup2": "newvalue2" , "lookup3": "newvalue3"}}, {key2.subkey: {"lookup": "newvalue", "lookup2": "newvalue2" , "lookup3": "newvalue3"}}]`|
-|checksum | For each JSON row of data, create a sha-256 hash of the record and add it to a key. Useful for creating globally unique row ids/de-duping|  Useage: `checksum: "my_id"`|
+|select |Select only specific JSON fields to send to the output plugin.| Usage: `select: ['key', 'key.subkey', 'key.subkey.subsubkey']` |
+|drop | Drop specific JSON fields before sending to the output plugin.| Usage: `drop: ['key', 'key.subkey', 'key.subkey.subsubkey']`|
+|replacevalue| Given a key, lookup the value and replace it with the new value.| Usage: `replacevalue: [{key: {"lookup": "newvalue", "lookup2": "newvalue2" , "lookup3": "newvalue3"}}, {key2.subkey: {"lookup": "newvalue", "lookup2": "newvalue2" , "lookup3": "newvalue3"}}]`|
+|checksum | For each JSON row of data, create a sha-256 hash of the record and add it to a key. Useful for creating globally unique row ids/de-duping| Usage: `checksum: "my_id"`|
+|addkeyvalue | Add a fixed key/value (supports dotted keys) on each record.| Usage: `addkeyvalue: "my.field=value"` |
 
 ### How to add your own filter plugins:
 JSON Load supports creating your own filters. Just create a file in the `modules/filters` folder with at least one javascript function as follows:
 ```
 export async function filter(params, records) {
     // Params contain the params defined in the config file.
-    // Records containts the batch of JSON recards you want to modify
+    // Records contains the batch of JSON records you want to modify
 
     for (const record of records) {
         record.foo="bar"
@@ -86,8 +91,8 @@ export async function emit(dataset, data) {
 }
 ```
 
-## Useage
-Clone the repository and modify the config.js file to your desired setup. 
+## Usage
+Clone the repository and edit `src/config.js` for your environment. 
 
 The following high level config options are available:
 
@@ -112,7 +117,7 @@ The following high level config options are available:
 
 ## Configuring Datasets
 
-Each dataset must be configured in the `config.js` file as  follows:
+Each dataset must be configured in `src/config.js` as follows:
 
 ```
  datasets: {
@@ -138,7 +143,7 @@ Each dataset must be configured in the `config.js` file as  follows:
                     flushIntervalMS: 30000,
                     url: 'https://some-endpoint-that-accepts-json-as-a-post-body/',
                     headers: {
-                        'Custome-Header': 'default',
+                        'Custom-Header': 'default',
                         
                     },
                     backlog: {
@@ -154,13 +159,17 @@ Each dataset must be configured in the `config.js` file as  follows:
     }
 ```
 
-Please note that each output module shoud configureboth `chunkSize` and `flushIntervalMS` settings
+Please note that each output module should configure both `chunkSize` and `flushIntervalMS` settings.
 
 
 ## Running JSON Load
 
-JSON Load can be compiled into a binary using Deno's compiling options or run using the Deno runtime as follows:
-`deno run --allow-read --allow-write --allow-net --allow-env --allow-run jsonload.js --dataset=MY_CUSTOM_DATASET,MY_SECOND_DATASET`
+JSON Load can be compiled into a binary with Deno’s compile options, or run with the Deno CLI. Plugin paths resolve from the **current working directory**, so run commands from the `src` directory (where `jsonload.js` and `config.js` live):
+
+```bash
+cd src
+deno run --allow-read --allow-write --allow-net --allow-env --allow-run jsonload.js --dataset=MY_CUSTOM_DATASET,MY_SECOND_DATASET
+```
 
 ## Dependencies
 - A redis server is required. 
@@ -170,5 +179,5 @@ JSON Load can be compiled into a binary using Deno's compiling options or run us
 ## Limitations
 - At this point in time JSON Load has only a single input plugin for ingesting GZipped JSON files. 
 
-Where tools like [Vector](https://vector.dev/) and [Fluentbit](https://fluentbit.io) work well as general purpose observability pipelines for log files, and provide better performance than JSON Load, they suffer limitations when it comes to ignesting large amounts of files (versus tailing a small amount of rotating logs). If you are looking to build an observability pipeline vs an ETL pipeline, we suggest checking out the aforemention tools. 
+Where tools like [Vector](https://vector.dev/) and [Fluent Bit](https://fluentbit.io) work well as general-purpose observability pipelines for log files, and provide better performance than JSON Load, they suffer limitations when it comes to ingesting large amounts of files (versus tailing a small amount of rotating logs). If you are looking to build an observability pipeline versus an ETL pipeline, we suggest checking out those tools. 
 
