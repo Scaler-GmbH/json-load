@@ -1,6 +1,12 @@
 # JSON Load
 
-JSON Load is a simple [Deno](https://deno.land/) based tool for building a JSON based ETL pipeline with inspiration taken from [Vector](https://vector.dev/) and [Fluentbit](https://fluentbit.io) .
+## About this project
+
+JSON Load is a small, plugin-driven **JSON ETL pipeline** for [Deno](https://deno.land/). You configure **datasets** (sources of JSON records), chain **filters** to shape each batch, and send results to **outputs** such as files, HTTP endpoints, stdout, or [ClickHouse](https://clickhouse.com/). State for “already processed” files and queues is tracked in **Redis**.
+
+It takes ideas from general-purpose log shippers like [Vector](https://vector.dev/) and [Fluent Bit](https://fluentbit.io), but focuses on **bulk loading many JSON (including gzip-compressed) files** from disk, with **inotify**-based discovery and optional pacing so you do not exhaust file descriptors.
+
+JSON Load is written in plain JavaScript for Deno and uses a modular **input → filter → output** design so you can add your own plugins under the `modules` tree.
 
 ## Primary use case
 JSON Load was primarily created to bulk load, transform, and ship gzipped JSON documents to a [Clickhouse](https://clickhouse.com/) OLAP database. When using the file input plugin, files already processed will not be processed again while newly arriving files will be queued for processing. JSON Load has a modular plugin system that enables users to rapidly develop inputs, filters (transformations), and outputs. 
@@ -86,8 +92,9 @@ export async function emit(dataset, data) {
 }
 ```
 
-## Useage
-Clone the repository and modify the config.js file to your desired setup. 
+## Usage
+
+Clone the repository and edit `src/config.js` for your datasets, Redis, logging, and optional custom module paths. Run from the `src` directory (see [Running JSON Load](#running-json-load)) unless you configure module paths in config.
 
 The following high level config options are available:
 
@@ -112,7 +119,7 @@ The following high level config options are available:
 
 ## Configuring Datasets
 
-Each dataset must be configured in the `config.js` file as  follows:
+Each dataset must be configured in `src/config.js` as follows:
 
 ```
  datasets: {
@@ -159,8 +166,14 @@ Please note that each output module shoud configureboth `chunkSize` and `flushIn
 
 ## Running JSON Load
 
-JSON Load can be compiled into a binary using Deno's compiling options or run using the Deno runtime as follows:
-`deno run --allow-read --allow-write --allow-net --allow-env --allow-run jsonload.js --dataset=MY_CUSTOM_DATASET,MY_SECOND_DATASET`
+JSON Load can be compiled into a binary with Deno’s compiler, or run with the runtime. Plugins load from a `modules` directory relative to the **current working directory** (the default layout in this repo puts that under `src/`), so start the process from `src`:
+
+```bash
+cd src
+deno run --allow-read --allow-write --allow-net --allow-env --allow-run jsonload.js --dataset=MY_CUSTOM_DATASET,MY_SECOND_DATASET
+```
+
+Alternatively, set `inputs_modules_path`, `filters_modules_path`, and `outputs_modules_path` in `config.js` to point at your `inputs`, `filters`, and `outputs` folders if you prefer to run Deno from the repository root.
 
 ## Dependencies
 - A redis server is required. 
