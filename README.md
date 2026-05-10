@@ -1,174 +1,168 @@
 # JSON Load
 
-JSON Load is a simple [Deno](https://deno.land/) based tool for building a JSON based ETL pipeline with inspiration taken from [Vector](https://vector.dev/) and [Fluentbit](https://fluentbit.io) .
+JSON Load is a **[Deno](https://deno.land/)** application for building **JSON-centric ETL pipelines**. It watches directories for **gzipped JSON** files, queues and chunks records, applies **ordered filter plugins**, and emits batches to **output plugins**. The design borrows ideas from routers like **[Vector](https://vector.dev/)** and **[Fluent Bit](https://fluentbit.io/)**, but it is tuned for **many discrete files on disk** (bulk load) rather than tailing a few rotating logs.
+
+Redis backs **processed-file bookkeeping** (and buffering metadata), **`inotify`** drives detection of newly eligible files, and a **modular plugin system** separates **inputs**, **filters**, and **outputs** so you can extend behavior without rewriting the core.
 
 ## Primary use case
-JSON Load was primarily created to bulk load, transform, and ship gzipped JSON documents to a [Clickhouse](https://clickhouse.com/) OLAP database. When using the file input plugin, files already processed will not be processed again while newly arriving files will be queued for processing. JSON Load has a modular plugin system that enables users to rapidly develop inputs, filters (transformations), and outputs. 
 
-## Core Features
-- Supports input, filter, and output plugin modules
-- Supports load once, output many
-- Uses linux inotify to identify newly created files eligible for ingestion
-- Can be configured to pace file ingestion as to not hit max open file limits.
-- Supports chunking and queueing data
-- Supports file hashing to mark previously ingested files (and basic de-duplication)
-- Written in vanilla JS for the Deno runtime.
+Bulk **load**, **transform**, and **ship** gzipped JSON into systems such as **[ClickHouse](https://clickhouse.com/)**. With the bundled file input, already processed paths are skipped; new files are queued. You can throttle how many files are read at once to reduce pressure on OS limits (“max open files”).
 
-## Datasets
-A dataset is a logical labeling of records that belong together and originate from the same source. An example of a dataset in JSON Load would be a set of log files from a singular process that are being written to a static location (/var/log/my-json-logs/*.json.gz) and read by JSON Load
+## Core features
 
-## Inputs
-Input modules are designed to consume JSON records for further processing (filtering) and routing (output). JSON Load ships with a singular input plugin designed to identify files in locally mounted paths which have not been previously loaded and processed.
+- Pluggable **input**, **filter**, and **output** modules (`src/modules/`).
+- **Load once**, fan out to **multiple outputs** per dataset.
+- Linux **`inotify`** for new-file discovery.
+- **Chunking**, **flush intervals**, and **paced file reads**.
+- Optional **checksum** filter for hashed row identifiers and lightweight de-duplication scaffolding.
+- **Vanilla JavaScript** on the Deno runtime (external deps loaded from `deno.land/std` where used).
 
+## Requirements
 
-### How to add your own Input plugins:
-Each input plugin will be called on a per dataset basis. An input function must export a `start(dataset)` function and return an array of JSON records via `sendToFilters`
+- **Deno** 1.32.4 or newer (recommended).
+- A **Redis** server (required for coordination / queues).
+- **ClickHouse** (only if you use the ClickHouse output plugin).
 
-Here is a basic example:
+## Quick start
+
+1. Clone the repository.
+2. Edit **`src/config.js`** for Redis, logging, and your dataset definitions (see below).
+3. From the repo root, run Deno against **`src/jsonload.js`**:
+
+```bash
+deno run --allow-read --allow-write --allow-net --allow-env --allow-run src/jsonload.js --dataset=MY_CUSTOM_DATASET
 ```
+
+Use a comma-separated list for multiple datasets (e.g. `DATASET_A,DATASET_B`). Use `--help` for flags.
+
+Optional: compile a standalone binary with [Deno’s compile options](https://docs.deno.com/runtime/manual/tools/compiler) once your permissions and imports are finalized.
+
+---
+
+## Concepts
+
+### Datasets
+
+A **dataset** is a labeled stream of records from one logical source—for example JSON logs under `/var/log/my-json-logs/*.json.gz`. Each dataset declares its inputs, filters, and outputs in `src/config.js`.
+
+### Inputs
+
+Input modules supply JSON records to the pipeline. The built-in **`file`** input walks a configured directory (recursively), respects prior processing state, and pushes batches toward filters via `sendToFilters`.
+
+#### Adding an input plugin
+
+Each input is invoked **per dataset**. Export `start(dataset)` and forward records using `sendToFilters`:
+
+```javascript
 import { sendToFilters } from "../../filter.js";
+
 export async function start(dataset) {
- // Receive records for a particular dataset
- const myStaticRecords = [{foo:"bar},{bar:"foo"}]
- // Move them along to filters/transformation
- await sendToFilters(dataset, myStaticRecords);
+  const myStaticRecords = [{ foo: "bar" }, { bar: "foo" }];
+  await sendToFilters(dataset, myStaticRecords);
 }
 ```
 
+Place new inputs under `src/modules/inputs/` and register usage in config.
 
-## Filters
-Filters are simple javasript functions that can manipulate each row/record of JSON data that was ingested. 
+### Filters
 
-Filters can be chained together and will be called in the order that they are defined in the config file. 
+Filters are async functions that transform batches of records. They run **in config order**.
 
-|Filter | Description | Configuration | 
-|-------|-------------|---------------|
-|select |Select only specific JSON fields to send to the output plugin.| Useage:`select: ['key', 'key.subkey', 'key.subkey.subsubkey']` |
-|drop | Drop specific JSON fields before sending to the output plugin.| Useage:`drop: ['key', 'key.subkey', 'key.subkey.subsubkey']`|
-|replacevalue| Given a key, lookup the value and replace it with the new value.| Useage:`replacevalue: [{key: {"lookup": "newvalue", "lookup2": "newvalue2" , "lookup3": "newvalue3"}}, {key2.subkey: {"lookup": "newvalue", "lookup2": "newvalue2" , "lookup3": "newvalue3"}}]`|
-|checksum | For each JSON row of data, create a sha-256 hash of the record and add it to a key. Useful for creating globally unique row ids/de-duping|  Useage: `checksum: "my_id"`|
+| Filter           | Description | Example config |
+|------------------|-------------|----------------|
+| `select`         | Keep only listed paths (supports dotted keys). | `select: ['key', 'key.subkey']` |
+| `drop`           | Remove listed paths. | `drop: ['key', 'key.subkey']` |
+| `replacevalue`   | Map existing values under a key to new values. | `replacevalue: [{ key: { lookup: "newvalue" } }, { 'key2.subkey': { a: "b" } }]` |
+| `checksum`       | Add a SHA-256 of each record under a chosen field (IDs / dedup helpers). | `checksum: "my_id"` |
 
-### How to add your own filter plugins:
-JSON Load supports creating your own filters. Just create a file in the `modules/filters` folder with at least one javascript function as follows:
-```
+#### Adding a filter plugin
+
+Create a file under `src/modules/filters/` exporting:
+
+```javascript
 export async function filter(params, records) {
-    // Params contain the params defined in the config file.
-    // Records containts the batch of JSON recards you want to modify
-
-    for (const record of records) {
-        record.foo="bar"
-    }
-
-    // Return the records to be sent along to the next filter or output plugin
-    return records
-
-}
-
-```
-
-## Outputs
-Outputs are the final destination of your datasets and the output plugin determines where to send the finalized batch of JSON records.
-
-Currently supported outputs are:
-- file
-- http
-- clickhouse
-- stdout
-  
-### How to add your own Output plugins:
-JSON Load supports creating your own outputs. Save your output JS file to the modules/outputs folder . Each configured output plugin will receive records from the configured dataset as well as the name of the related dataset through the `emit` function.  To begin receiving records in your output plugin, implement the emit function and configure your plugin in the config.js file. 
-
-Example output plugin:
-```
-export async function emit(dataset, data) {
-    // Log the batch of data to the console
-    console.log(data);
+  for (const record of records) {
+    record.foo = "bar";
+  }
+  return records;
 }
 ```
 
-## Useage
-Clone the repository and modify the config.js file to your desired setup. 
+`params` are the subtree from `config.datasets.<NAME>.filters` for your filter name.
 
-The following high level config options are available:
+### Outputs
 
-| Key | Description | Required | Default | Options |
-|---|-------------|----------|---------|---------|
-|flushIntervalMS | The minimum amount of time, in Miliseconds, to wait between sending chunks of data to the output modules | False | 10 | Any integer value |
-|logging.file.level | The minimum logging level to log to file | false | INFO | DEBUG INFO WARNING ERROR |
-|logging.file.path | The file system path of the log files | true | None | Any valid file system path |
-|logging.file.maxBytes | The maximum size of a log file written by JSON Load | false | 10mb | Any human readable size such as 10kb, 10mb, 10gb |
-|logging.file.maxBackupCount | The maximum number of log files to keep | false | 10 | Any integer value | 
-|logging.file.format | The format of the log file output | false | default | default (syslog style) or json  | 
-|logging.console.level | The minimum logging level for stdout logging | false | DEBUG | DEBUG INFO WARNING ERROR |
-|logging.console.format | The format of the log file ouput | false | default | default (syslog style) or json  | 
-|redis.hostname | The hostname or ip address of the redis server | true | None | Any valid host or ip as a String |
-|redis.port | The TCP port of the redis server | true | 6379 | Any valid TCP port as an Integer | 
-|redis.auth | The authentication string of the redis server | true | "" | Any valid authentication String |
-|redis.db | The database number to use for JSON Log transactions | false | 0 | Any valid redis database number as an Integer |
-|datasets.DATASET.inputs.file.readMaxNumberOfFiles | The maximum number of files to simultaneously when loading data | false | 50 | Any valid integer greater than 0 |
-|datasets.DATASET.inputs.file.path | The folder which contains the files to be ingested. JSON Load will load all files recursively. | true | N/A | Any valid file system path as a strong. |
-|datasets.DATASET.outputs.MODULE.chunkSize | Try to accumulate at least this much data before sending to the output plugin | false | 10mb | Any human readable size such as 10kb, 10mb, 10gb |
-|datasets.DATASET.outputs.MODULE.flushIntervalMS | If this much time has passed (in miliseconds), and we have not yet called the output plugin, call it now. | false | 10 | Any valid integer value | 
+Outputs are the final sinks for finalized batches. Included outputs: **`file`**, **`http`**, **`clickhouse`**, **`stdout`**.
 
-## Configuring Datasets
+#### Adding an output plugin
 
-Each dataset must be configured in the `config.js` file as  follows:
+Add `src/modules/outputs/<name>.js` exporting `emit(dataset, data)` and wire `<name>` under `datasets.<DATASET>.outputs` in config.
 
-```
- datasets: {
-        MY_CUSTOM_DATASET: {
-            inputs: {
-                file: {
-                    readMaxNumberOfFiles: 150,
-                    path: "/path/to/files/",
-                }
-            },
-            outputs: {
-                clickhouse: {
-                    chunkSize: '150mb',
-                    flushIntervalMS: 30000,
-                    host: 'localhost',
-                    port: 9000,
-                    user: 'default',
-                    password: 'abc123',
-                    insertQuery: "INSERT INTO ..."
-                },
-                http: {
-                    chunkSize: '300mb',
-                    flushIntervalMS: 30000,
-                    url: 'https://some-endpoint-that-accepts-json-as-a-post-body/',
-                    headers: {
-                        'Custome-Header': 'default',
-                        
-                    },
-                    backlog: {
-                        maxRetryCount: 5,
-                        maxQueueSize: '1gb',
-                    }
-                }
-            },
-            filters: {
-                select: ['jsonkey','some.subkey'],
-            }
+---
+
+## Configuration
+
+Global and per-dataset options live in **`src/config.js`**. High-level knobs include:
+
+| Key | Description | Required | Default |
+|-----|-------------|----------|---------|
+| `flushIntervalMS` | Minimum wait between flushing chunks to outputs (milliseconds). | No | `10` |
+| `logging.file.*` | Path, level, rotation, format for log files. | Path required for file logging | See `src/config.js` |
+| `logging.console.*` | Level and format for stdout logging. | No | Debug / default format |
+| `redis.*` | Host, port, auth, DB for Redis. | Host required | Port `6379` |
+| `datasets.<NAME>.inputs.file.readMaxNumberOfFiles` | Cap concurrent files read per sweep. | No | sensible default in code |
+| `datasets.<NAME>.inputs.file.path` | Root directory for ingestion (recursive). | Yes | — |
+| `datasets.<NAME>.outputs.<MODULE>.chunkSize` | Aim to buffer at least this much before emitting. | No | plugin defaults |
+| `datasets.<NAME>.outputs.<MODULE>.flushIntervalMS` | Emit if this many milliseconds elapsed even if chunk size not reached. | No | inherits / plugin |
+
+### Example dataset block
+
+Each output should usually set **`chunkSize`** and **`flushIntervalMS`** explicitly for predictable batching:
+
+```javascript
+datasets: {
+  MY_CUSTOM_DATASET: {
+    inputs: {
+      file: {
+        readMaxNumberOfFiles: 150,
+        path: "/path/to/files/",
+      },
+    },
+    outputs: {
+      clickhouse: {
+        chunkSize: "150mb",
+        flushIntervalMS: 30000,
+        host: "localhost",
+        port: 9000,
+        user: "default",
+        password: "abc123",
+        insertQuery: "INSERT INTO ...",
+      },
+      http: {
+        chunkSize: "300mb",
+        flushIntervalMS: 30000,
+        url: "https://example.com/accepts-json",
+        headers: { "X-Example": "value" },
+        backlog: {
+          maxRetryCount: 5,
+          maxQueueSize: "1gb",
         },
-    }
+      },
+    },
+    filters: {
+      select: ["jsonkey", "some.subkey"],
+    },
+  },
+},
 ```
 
-Please note that each output module shoud configureboth `chunkSize` and `flushIntervalMS` settings
-
-
-## Running JSON Load
-
-JSON Load can be compiled into a binary using Deno's compiling options or run using the Deno runtime as follows:
-`deno run --allow-read --allow-write --allow-net --allow-env --allow-run jsonload.js --dataset=MY_CUSTOM_DATASET,MY_SECOND_DATASET`
-
-## Dependencies
-- A redis server is required. 
-- Clickhouse client is required if using the clickhouse output module.
-- Deno 1.32.4 or higher is recommended
+---
 
 ## Limitations
-- At this point in time JSON Load has only a single input plugin for ingesting GZipped JSON files. 
 
-Where tools like [Vector](https://vector.dev/) and [Fluentbit](https://fluentbit.io) work well as general purpose observability pipelines for log files, and provide better performance than JSON Load, they suffer limitations when it comes to ignesting large amounts of files (versus tailing a small amount of rotating logs). If you are looking to build an observability pipeline vs an ETL pipeline, we suggest checking out the aforemention tools. 
+- Currently only one **bundled input** specializes in **local gzipped JSON files** via the file watcher.
+- For general **observability** tailing at very high throughput, Vector / Fluent Bit may be a better default; JSON Load favors **many files** landed in bulk and **controlled replay / skip** semantics.
 
+## License
+
+This project is released under the [MIT License](LICENSE).
