@@ -1,9 +1,12 @@
 # JSON Load
 
-JSON Load is a simple [Deno](https://deno.land/) based tool for building a JSON based ETL pipeline with inspiration taken from [Vector](https://vector.dev/) and [Fluentbit](https://fluentbit.io) .
+## Overview
+
+JSON Load is a [Deno](https://deno.land/) service for **JSON ETL**: it ingests gzipped JSON from the filesystem, tracks what has already been loaded using **Redis**, runs each batch through configurable **filter** plugins, and forwards the results to **output** plugins. The design takes cues from general-purpose observability pipelines like [Vector](https://vector.dev/) and [Fluent Bit](https://fluentbit.io), but optimizes for **many discrete files** (bulk loads) rather than tailing a small set of rotating logs.
 
 ## Primary use case
-JSON Load was primarily created to bulk load, transform, and ship gzipped JSON documents to a [Clickhouse](https://clickhouse.com/) OLAP database. When using the file input plugin, files already processed will not be processed again while newly arriving files will be queued for processing. JSON Load has a modular plugin system that enables users to rapidly develop inputs, filters (transformations), and outputs. 
+
+JSON Load was built to bulk load, transform, and ship gzipped JSON into [ClickHouse](https://clickhouse.com/) and other sinks. With the file input, previously processed files are skipped and new files are queued safely. A modular plugin model supports custom **inputs**, **filters**, and **outputs** without changing the core runner.
 
 ## Core Features
 - Supports input, filter, and output plugin modules
@@ -159,8 +162,11 @@ Please note that each output module shoud configureboth `chunkSize` and `flushIn
 
 ## Running JSON Load
 
-JSON Load can be compiled into a binary using Deno's compiling options or run using the Deno runtime as follows:
-`deno run --allow-read --allow-write --allow-net --allow-env --allow-run jsonload.js --dataset=MY_CUSTOM_DATASET,MY_SECOND_DATASET`
+JSON Load can be compiled into a binary using Deno's compile options, or run from the repository root with the Deno runtime:
+
+```bash
+deno run --allow-read --allow-write --allow-net --allow-env --allow-run src/jsonload.js --dataset=MY_CUSTOM_DATASET,MY_SECOND_DATASET
+```
 
 ## Dependencies
 - A redis server is required. 
