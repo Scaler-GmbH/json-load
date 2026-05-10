@@ -1,6 +1,14 @@
 # JSON Load
 
-JSON Load is a simple [Deno](https://deno.land/) based tool for building a JSON based ETL pipeline with inspiration taken from [Vector](https://vector.dev/) and [Fluentbit](https://fluentbit.io) .
+## About this project
+
+JSON Load is a small, **Deno**-based ETL tool for ingesting JSON (especially **gzipped JSON files** from disk), transforming records through a **chain of filter plugins**, and delivering batches to one or more **output plugins** (ClickHouse, HTTP, files, or stdout). It uses **Redis** for queues and for tracking which files have already been processed, and it can watch the filesystem (via **inotify** on Linux) so new files are picked up without reprocessing old ones.
+
+The design borrows ideas from general-purpose log pipelines like [Vector](https://vector.dev/) and [Fluent Bit](https://fluentbit.io), but targets **bulk file-oriented JSON loads**—many discrete files in a directory tree—rather than tailing a few rotating logs. The codebase is **vanilla JavaScript** for the Deno runtime, with a plugin layout for **inputs**, **filters**, and **outputs** so you can extend behavior without forking the core runner.
+
+JSON Load is **MIT-licensed** (see `LICENSE`). Primary author context in this repository: Scaler.io (2023).
+
+---
 
 ## Primary use case
 JSON Load was primarily created to bulk load, transform, and ship gzipped JSON documents to a [Clickhouse](https://clickhouse.com/) OLAP database. When using the file input plugin, files already processed will not be processed again while newly arriving files will be queued for processing. JSON Load has a modular plugin system that enables users to rapidly develop inputs, filters (transformations), and outputs. 
@@ -29,7 +37,7 @@ Here is a basic example:
 import { sendToFilters } from "../../filter.js";
 export async function start(dataset) {
  // Receive records for a particular dataset
- const myStaticRecords = [{foo:"bar},{bar:"foo"}]
+ const myStaticRecords = [{ foo: "bar" }, { bar: "foo" }];
  // Move them along to filters/transformation
  await sendToFilters(dataset, myStaticRecords);
 }
@@ -37,23 +45,23 @@ export async function start(dataset) {
 
 
 ## Filters
-Filters are simple javasript functions that can manipulate each row/record of JSON data that was ingested. 
+Filters are simple JavaScript functions that can manipulate each row/record of JSON data that was ingested. 
 
 Filters can be chained together and will be called in the order that they are defined in the config file. 
 
 |Filter | Description | Configuration | 
 |-------|-------------|---------------|
-|select |Select only specific JSON fields to send to the output plugin.| Useage:`select: ['key', 'key.subkey', 'key.subkey.subsubkey']` |
-|drop | Drop specific JSON fields before sending to the output plugin.| Useage:`drop: ['key', 'key.subkey', 'key.subkey.subsubkey']`|
-|replacevalue| Given a key, lookup the value and replace it with the new value.| Useage:`replacevalue: [{key: {"lookup": "newvalue", "lookup2": "newvalue2" , "lookup3": "newvalue3"}}, {key2.subkey: {"lookup": "newvalue", "lookup2": "newvalue2" , "lookup3": "newvalue3"}}]`|
-|checksum | For each JSON row of data, create a sha-256 hash of the record and add it to a key. Useful for creating globally unique row ids/de-duping|  Useage: `checksum: "my_id"`|
+|select |Select only specific JSON fields to send to the output plugin.| Usage: `select: ['key', 'key.subkey', 'key.subkey.subsubkey']` |
+|drop | Drop specific JSON fields before sending to the output plugin.| Usage: `drop: ['key', 'key.subkey', 'key.subkey.subsubkey']`|
+|replacevalue| Given a key, lookup the value and replace it with the new value.| Usage: `replacevalue: [{key: {"lookup": "newvalue", "lookup2": "newvalue2" , "lookup3": "newvalue3"}}, {key2.subkey: {"lookup": "newvalue", "lookup2": "newvalue2" , "lookup3": "newvalue3"}}]`|
+|checksum | For each JSON row of data, create a sha-256 hash of the record and add it to a key. Useful for creating globally unique row ids/de-duping|  Usage: `checksum: "my_id"`|
 
 ### How to add your own filter plugins:
 JSON Load supports creating your own filters. Just create a file in the `modules/filters` folder with at least one javascript function as follows:
 ```
 export async function filter(params, records) {
     // Params contain the params defined in the config file.
-    // Records containts the batch of JSON recards you want to modify
+    // Records contain the batch of JSON records you want to modify
 
     for (const record of records) {
         record.foo="bar"
@@ -86,33 +94,33 @@ export async function emit(dataset, data) {
 }
 ```
 
-## Useage
-Clone the repository and modify the config.js file to your desired setup. 
+## Usage
+Clone the repository and edit `src/config.js` for your environment. 
 
 The following high level config options are available:
 
 | Key | Description | Required | Default | Options |
 |---|-------------|----------|---------|---------|
-|flushIntervalMS | The minimum amount of time, in Miliseconds, to wait between sending chunks of data to the output modules | False | 10 | Any integer value |
+|flushIntervalMS | The minimum amount of time, in milliseconds, to wait between sending chunks of data to the output modules | False | 10 | Any integer value |
 |logging.file.level | The minimum logging level to log to file | false | INFO | DEBUG INFO WARNING ERROR |
 |logging.file.path | The file system path of the log files | true | None | Any valid file system path |
 |logging.file.maxBytes | The maximum size of a log file written by JSON Load | false | 10mb | Any human readable size such as 10kb, 10mb, 10gb |
 |logging.file.maxBackupCount | The maximum number of log files to keep | false | 10 | Any integer value | 
 |logging.file.format | The format of the log file output | false | default | default (syslog style) or json  | 
 |logging.console.level | The minimum logging level for stdout logging | false | DEBUG | DEBUG INFO WARNING ERROR |
-|logging.console.format | The format of the log file ouput | false | default | default (syslog style) or json  | 
+|logging.console.format | The format of the console log output | false | default | default (syslog style) or json  | 
 |redis.hostname | The hostname or ip address of the redis server | true | None | Any valid host or ip as a String |
 |redis.port | The TCP port of the redis server | true | 6379 | Any valid TCP port as an Integer | 
 |redis.auth | The authentication string of the redis server | true | "" | Any valid authentication String |
 |redis.db | The database number to use for JSON Log transactions | false | 0 | Any valid redis database number as an Integer |
-|datasets.DATASET.inputs.file.readMaxNumberOfFiles | The maximum number of files to simultaneously when loading data | false | 50 | Any valid integer greater than 0 |
-|datasets.DATASET.inputs.file.path | The folder which contains the files to be ingested. JSON Load will load all files recursively. | true | N/A | Any valid file system path as a strong. |
+|datasets.DATASET.inputs.file.readMaxNumberOfFiles | The maximum number of files to read simultaneously when loading data | false | 50 | Any valid integer greater than 0 |
+|datasets.DATASET.inputs.file.path | The folder which contains the files to be ingested. JSON Load will load all files recursively. | true | N/A | Any valid file system path as a string. |
 |datasets.DATASET.outputs.MODULE.chunkSize | Try to accumulate at least this much data before sending to the output plugin | false | 10mb | Any human readable size such as 10kb, 10mb, 10gb |
-|datasets.DATASET.outputs.MODULE.flushIntervalMS | If this much time has passed (in miliseconds), and we have not yet called the output plugin, call it now. | false | 10 | Any valid integer value | 
+|datasets.DATASET.outputs.MODULE.flushIntervalMS | If this much time has passed (in milliseconds), and we have not yet called the output plugin, call it now. | false | 10 | Any valid integer value | 
 
 ## Configuring Datasets
 
-Each dataset must be configured in the `config.js` file as  follows:
+Each dataset must be configured in the `src/config.js` file as  follows:
 
 ```
  datasets: {
@@ -154,13 +162,19 @@ Each dataset must be configured in the `config.js` file as  follows:
     }
 ```
 
-Please note that each output module shoud configureboth `chunkSize` and `flushIntervalMS` settings
+Please note that each output module should configure both `chunkSize` and `flushIntervalMS` settings
 
 
 ## Running JSON Load
 
-JSON Load can be compiled into a binary using Deno's compiling options or run using the Deno runtime as follows:
-`deno run --allow-read --allow-write --allow-net --allow-env --allow-run jsonload.js --dataset=MY_CUSTOM_DATASET,MY_SECOND_DATASET`
+JSON Load resolves plugin directories relative to **the current working directory** (defaults to `./modules/<inputs|filters|outputs>` unless you set `inputs_modules_path`, `filters_modules_path`, or `outputs_modules_path` in `config.js`). Run it from the `src` directory so those paths match this repository layout:
+
+```bash
+cd src
+deno run --allow-read --allow-write --allow-net --allow-env --allow-run jsonload.js --dataset=MY_CUSTOM_DATASET,MY_SECOND_DATASET
+```
+
+You can alternatively compile a binary with [`deno compile`](https://docs.deno.com/runtime/manual/tools/compiler/).
 
 ## Dependencies
 - A redis server is required. 
@@ -168,7 +182,7 @@ JSON Load can be compiled into a binary using Deno's compiling options or run us
 - Deno 1.32.4 or higher is recommended
 
 ## Limitations
-- At this point in time JSON Load has only a single input plugin for ingesting GZipped JSON files. 
+- At this point in time JSON Load has only a single input plugin for ingesting gzipped JSON files. 
 
-Where tools like [Vector](https://vector.dev/) and [Fluentbit](https://fluentbit.io) work well as general purpose observability pipelines for log files, and provide better performance than JSON Load, they suffer limitations when it comes to ignesting large amounts of files (versus tailing a small amount of rotating logs). If you are looking to build an observability pipeline vs an ETL pipeline, we suggest checking out the aforemention tools. 
+Where tools like [Vector](https://vector.dev/) and [Fluentbit](https://fluentbit.io) work well as general purpose observability pipelines for log files, and provide better performance than JSON Load, they suffer limitations when it comes to ingesting large amounts of files (versus tailing a small amount of rotating logs). If you are looking to build an observability pipeline vs an ETL pipeline, we suggest checking out the aforementioned tools. 
 
